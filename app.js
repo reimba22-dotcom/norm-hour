@@ -56,7 +56,12 @@
   let dominoCalFill = false;
   let prevRenderedTab = '';
   let telemetryRaf = null;
-  let lastTelemetryKey = '';
+  let displayedMetrics = null;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const glide = 'cubic-bezier(.2,.8,.2,1)';
+  function move(el, frames, duration) {
+    if (!reduced.matches && el?.animate) el.animate(frames, {duration, easing: glide});
+  }
   let modeBannerTimer = null;
 
   function haptic(ms = 12) {
@@ -185,6 +190,47 @@
     const hours100 = Math.round(hours * 100);
     const earningsKop = Math.round(hours * (state.settings.hourRateKop || 0));
     return { aw, aw100: effectiveAw100, hours, hours100, earningsKop };
+  }
+
+  function quickEstimate(raw, unit) {
+    const value = raw.trim().replace(',', '.');
+    if (!/^(?:\d+\.?\d*|\.\d+)$/.test(value) || +value < .01 || +value > 100000) return null;
+    const perHour = state.settings.awPerHour100 || 1200;
+    const units = Math.round(+value * (unit === 'aw' ? 100 : perHour / (unit === 'minutes' ? 60 : 1)));
+    return units > 0 ? calcOrderMetrics(units) : null;
+  }
+
+  function wireCalculator(card) {
+    const input = card.querySelector('#calcValue');
+    const unit = card.querySelector('#calcUnit');
+    const output = card.querySelector('output');
+    const add = card.querySelector('#calcTransfer');
+    function refresh() {
+      const result = quickEstimate(input.value, unit.value);
+      add.disabled = !result;
+      if (!result) {
+        output.textContent = input.value ? 'Введите число от 0,01 до 100 000' : 'Введите объём работы';
+        return;
+      }
+      const minutes = Math.round(result.hours * 60);
+      output.textContent = result.aw.toLocaleString('ru-RU') + ' AW · ' +
+        Math.floor(minutes / 60) + ' ч ' + minutes % 60 + ' мин · ' + fmtRubDec(result.earningsKop);
+    }
+    input.oninput = unit.onchange = refresh;
+    add.onclick = () => {
+      const result = quickEstimate(input.value, unit.value);
+      if (!result) return;
+      openOrderModal();
+      renderJobInputs([{title: '', aw100: result.aw100}]);
+      document.querySelector('#jobsList .job-title-inp').focus();
+    };
+    refresh();
+  }
+
+  function matchingOrder(number, id) {
+    const normalized = value => String(value ?? '').replace(/\s+/g, '').toUpperCase();
+    const key = normalized(number);
+    return key && state.orders.find(o => o.id !== id && normalized(o.number) === key);
   }
 
   function getActiveRange() {
@@ -340,7 +386,19 @@
     btn.onclick = () => switchTab(btn.dataset.tab);
   });
 
-  window.setPeriodMode = (mode) => { haptic(8); navSlideDir = 0; periodMode = mode; render(); };
+  window.setPeriodMode = mode => {
+    if (periodMode === mode) return;
+    const left = document.querySelector('.period-tabs .active')?.getBoundingClientRect().left;
+    haptic(8);
+    periodMode = mode;
+    render();
+    const active = document.querySelector('.period-tabs .active');
+    if (active && left != null) {
+      const dx = left - active.getBoundingClientRect().left;
+      active.style.setProperty('--travel', dx + 'px');
+      active.classList.add('sliding');
+    }
+  };
   window.shiftPeriod = (dir) => {
     haptic(8);
     navSlideDir = dir;
@@ -360,7 +418,7 @@
   function renderPeriodSwitcherHtml() {
     const r = getActiveRange();
     return `
-      <div class="seg-bar">
+      <div class="seg-bar period-tabs">
         <button class="seg-btn ${periodMode==='day'?'active':''}" onclick="setPeriodMode('day')">День</button>
         <button class="seg-btn ${periodMode==='week'?'active':''}" onclick="setPeriodMode('week')">Неделя</button>
         <button class="seg-btn ${periodMode==='month'?'active':''}" onclick="setPeriodMode('month')">Месяц</button>
@@ -387,6 +445,8 @@
 
   // ===== SHARED HERO COCKPIT CARD =====
   function renderHeroCockpitHtml(r, rangeOrders) {
+    const drafts = rangeOrders.filter(o => o.status === 'draft');
+    const pending = drafts.reduce((sum,o) => sum + (o.earningsKop || 0), 0);
     const confirmed = rangeOrders.filter(o => o.status !== 'draft');
     const totalAw100 = confirmed.reduce((s, o) => s + (o.aw100 || 0), 0);
     const totalHours = (totalAw100 / 100) / ((state.settings.awPerHour100 || 1200) / 100);
@@ -400,9 +460,10 @@
 
     // Goal Ring Calculations
     const goalKop = state.settings.monthlyGoalKop || 20000000;
+    const daysInRange = Math.round((Date.parse(r.end) - Date.parse(r.start)) / 86400000) + 1;
     const targetAwPeriod = periodMode === 'day' ? (state.settings.shiftGoalAw || 100)
-      : periodMode === 'week' ? (state.settings.shiftGoalAw || 100) * 5
-      : (state.settings.shiftGoalAw || 100) * 15;
+      : (state.settings.shiftGoalAw || 100) * (workDaysInRange ||
+        (periodMode === 'week' ? 5 : periodMode === 'month' ? 15 : daysInRange));
 
     const goalPct = periodMode === 'month' && goalKop > 0
       ? Math.min(100, Math.round((totalKop / goalKop) * 100))
@@ -412,19 +473,13 @@
     const dashOffset = (circumference * (1 - goalPct / 100)).toFixed(1);
 
     const litCount = Math.min(12, Math.round(((totalAw100 / 100) / targetAwPeriod) * 12));
-    const animHero = !searchQuery.trim();
-    let ledsHtml = '';
-    for (let i = 0; i < 12; i++) {
-      const col = i < 4 ? 'c-cyan' : i < 7 ? 'c-blue' : i < 10 ? 'c-gold' : 'c-red';
-      const litCls = i < litCount ? (animHero ? 'lit ' + col : 'lit ' + col) : '';
-      const ledDelay = animHero ? `style="animation-delay:${i * 22}ms"` : 'style="animation:none"';
-      ledsHtml += `<span class="shift-led ${litCls}" ${ledDelay}></span>`;
-    }
-
-    const startOffset = animHero ? circumference : dashOffset;
+    const ledsHtml = Array.from({length: 12}, (_, i) => {
+      const color = i < 4 ? 'cyan' : i < 7 ? 'blue' : i < 10 ? 'gold' : 'red';
+      return `<span class="shift-led c-${color} ${i < litCount ? 'lit' : ''}"></span>`;
+    }).join('');
 
     return `
-      <section class="glass-card hero-cockpit" id="ordersHeroCard">
+      <section class="glass-card hero-cockpit" id="ordersHeroCard" data-metrics="${[totalKop,totalAw100 / 100,totalHours,goalPct,litCount].join(',')}">
         ${renderPeriodSwitcherHtml()}
 
         <div class="hero-main-flex">
@@ -436,23 +491,24 @@
             </div>
           </div>
 
-          <div class="ring-gauge" onclick="openGoalModal()" title="Нажмите, чтобы настроить цель">
+          <button type="button" class="ring-gauge" onclick="openGoalModal()" title="Нажмите, чтобы настроить цель">
             <svg class="ring-svg" viewBox="0 0 74 74">
+              <circle class="dial-ticks" cx="37" cy="37" r="36" pathLength="60" stroke-dasharray=".22 .78"/>
               <defs>
                 <linearGradient id="cockpitArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stop-color="#00A0E3"/>
-                  <stop offset="55%" stop-color="#10B981"/>
-                  <stop offset="100%" stop-color="#F59E0B"/>
+                  <stop offset="0%" stop-color="var(--accent-blue)"/>
+                  <stop offset="55%" stop-color="var(--accent)"/>
+                  <stop offset="100%" stop-color="var(--accent)"/>
                 </linearGradient>
               </defs>
               <circle class="ring-bg" cx="37" cy="37" r="31"/>
-              <circle class="ring-fg" id="heroGoalArc" cx="37" cy="37" r="31" stroke-dasharray="${circumference}" stroke-dashoffset="${startOffset}" data-target-offset="${dashOffset}"/>
+              <circle class="ring-fg" id="heroGoalArc" cx="37" cy="37" r="31" stroke-dasharray="${circumference}" stroke-dashoffset="${dashOffset}"/>
             </svg>
-            <div class="ring-center">
+            <span class="ring-center">
               <span class="ring-val num">${goalPct}%</span>
               <span class="ring-lbl">${periodMode === 'month' ? 'ЦЕЛЬ' : 'ПЛАН'}</span>
-            </div>
-          </div>
+            </span>
+          </button>
         </div>
 
         <div class="tiles-3">
@@ -465,7 +521,7 @@
             <div class="sub-tile-v num" id="heroTotalHours">${totalHours.toFixed(1).replace('.', ',')}</div>
           </div>
           <div class="sub-tile">
-            <div class="sub-tile-k">ТЕМП / СМЕНА</div>
+            <div class="sub-tile-k">ЗА СМЕНУ</div>
             <div class="sub-tile-v num">${avgAwShift.toFixed(1).replace('.', ',')} AW</div>
           </div>
         </div>
@@ -477,12 +533,29 @@
           </div>
           <div class="shift-leds">${ledsHtml}</div>
         </div>
+        ${drafts.length ? `<button class="draft-total" onclick="showDrafts()">
+          <span>Черновики · ${drafts.length}<small>Вне заработка</small></span>
+          <strong>${fmtRubDec(pending)} ›</strong>
+        </button>` : ''}
+        <details class="quick-calc">
+          <summary>Калькулятор AW <span>${(state.settings.awPerHour100 || 1200)/100} AW/ч</span></summary>
+          <div class="calc-body">
+            <div class="calc-row">
+              <input id="calcValue" class="input-field" inputmode="decimal" aria-label="Объём работы" placeholder="Например, 108">
+              <select id="calcUnit" class="input-field" aria-label="Единица измерения">
+                <option value="aw">AW</option><option value="hours">Нормо-часы</option><option value="minutes">Минуты</option>
+              </select>
+            </div>
+            <output class="num" for="calcValue calcUnit"></output>
+            <button type="button" class="mini-btn" id="calcTransfer" disabled>В новый заказ-наряд →</button>
+          </div>
+        </details>
       </section>
     `;
   }
 
   // ===== 1. ORDERS TAB =====
-  function renderOrders(container) {
+  function renderOrders(container, feedOnly = false) {
     const r = getActiveRange();
     const rangeOrders = state.orders
       .filter(o => o.date >= r.start && o.date <= r.end)
@@ -506,7 +579,7 @@
       groups[o.date].push(o);
     });
 
-    const heroHtml = renderHeroCockpitHtml(r, rangeOrders);
+
 
     const actionsAndSearchHtml = `
       <div class="action-strip">
@@ -555,9 +628,9 @@
     if (!state.orders.length) {
       feedHtml = `
         <div class="glass-card" style="text-align:center;padding:28px 18px;">
-          <div style="font-size:17px;font-weight:800;margin-bottom:6px;">Добро пожаловать в M-Telemetry Pro</div>
+          <div style="font-size:17px;font-weight:800;margin-bottom:6px;">Первый заказ-наряд</div>
           <div style="font-size:13px;color:var(--text-secondary);margin-bottom:16px;line-height:1.5;">
-            Добавьте первый заказ-наряд вручную, надиктуйте голосом, сфотографируйте бланк или восстановите данные из JSON.
+            Внесите работы или загрузите фото наряда. Здесь появятся часы и заработок за смену.
           </div>
           <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;">
             <button class="mini-btn photo" onclick="openOrderModal()">+ Создать вручную</button>
@@ -577,8 +650,9 @@
     } else {
       dates.forEach(dt => {
         const list = groups[dt];
-        const dKop = list.reduce((s, o) => s + (o.earningsKop || 0), 0);
-        const dAw = list.reduce((s, o) => s + (o.aw100 || 0), 0) / 100;
+        const counted = list.filter(o => o.status !== 'draft');
+        const dKop = counted.reduce((s, o) => s + (o.earningsKop || 0), 0);
+        const dAw = counted.reduce((s, o) => s + (o.aw100 || 0), 0) / 100;
         feedHtml += `<div class="day-hdr"><span>${fmtDateRu(dt)} · ${list.length} З/Н</span><span class="num" style="color:var(--green);">${dAw.toFixed(1).replace('.0','')} AW · ${fmtRub(dKop)}</span></div>`;
 
         list.forEach((o, oIdx) => {
@@ -626,45 +700,44 @@
       });
     }
 
+    if (feedOnly) {
+      container.querySelector('#orderFeed').innerHTML = feedHtml;
+      return;
+    }
+    const previousCalc = container.querySelector('.quick-calc');
     // Bento Split on Desktop (>= 960px): Feed on Left, Hero Cockpit sticky on Right
     container.innerHTML = `
       <div class="bento-split">
         <div class="bento-sticky-col" style="order:2;">
-          ${heroHtml}
+          ${renderHeroCockpitHtml(r, rangeOrders)}
         </div>
         <div style="order:1;">
           ${actionsAndSearchHtml}
-          ${feedHtml}
+          <div id="orderFeed">${feedHtml}</div>
         </div>
       </div>
     `;
 
     lastClonedId = null;
-    const arcEl = document.getElementById('heroGoalArc');
-    if (arcEl) {
-      requestAnimationFrame(() => {
-        arcEl.style.strokeDashoffset = arcEl.dataset.targetOffset || '194.8';
-      });
-    }
-    if (!searchQuery.trim()) {
-      const confirmedOrders = rangeOrders.filter(o => o.status !== 'draft');
-      const tAw100 = confirmedOrders.reduce((s, o) => s + (o.aw100 || 0), 0);
-      const tHours = (tAw100 / 100) / ((state.settings.awPerHour100 || 1200) / 100);
-      const pKop = confirmedOrders.reduce((s, o) => s + (o.earningsKop || 0), 0);
-      const sKop = calcSalaryForRange(r.start, r.end);
-      animateTelemetryNumbers(pKop + sKop, tAw100 / 100, tHours);
-    }
+    const calc = container.querySelector('.quick-calc');
+    if (previousCalc) calc.replaceWith(previousCalc);
+    else wireCalculator(calc);
+    animateTelemetryNumbers();
 
     const sInp = document.getElementById('orderSearchInp');
     if (sInp) {
       sInp.oninput = (e) => {
         searchQuery = e.target.value;
-        renderOrders(container);
-        const ni = document.getElementById('orderSearchInp');
-        if (ni) { ni.focus(); ni.setSelectionRange(searchQuery.length, searchQuery.length); }
+        renderOrders(container, true);
       };
     }
   }
+
+  window.showDrafts = () => {
+    searchQuery = '';
+    setStatusFilter('draft');
+    document.getElementById('orderFeed').scrollIntoView({behavior: reduced.matches ? 'instant' : 'smooth', block: 'start'});
+  };
 
   window.setStatusFilter = (f) => { haptic(8); statusFilter = f; render(); };
 
@@ -939,13 +1012,17 @@
     const avgEarnDayKop = totalKop / activeShiftCount;
     const avgAwDay = totalAw / activeShiftCount;
 
-    // Goal Pace Prediction
+    // A monthly goal must always use the full selected month.
+    const monthStart = anchorDate.slice(0,7) + '-01';
+    const monthEnd = addDaysIso(addMonthsIso(monthStart, 1), -1);
+    const monthIncome = state.orders.filter(o => o.date >= monthStart && o.date <= monthEnd && o.status !== 'draft')
+      .reduce((sum,o) => sum + (o.earningsKop || 0), calcSalaryForRange(monthStart, monthEnd));
     const goalKop = state.settings.monthlyGoalKop || 20000000;
-    const remKop = Math.max(0, goalKop - totalKop);
+    const remKop = Math.max(0, goalKop - monthIncome);
     const futureWorkDays = Object.entries(state.days)
-      .filter(([d, v]) => d >= todayIso && d <= r.end && v === 'work').length;
+      .filter(([d, v]) => d >= toLocalIso(new Date()) && d >= monthStart && d <= monthEnd && v === 'work').length;
     const awPerHour = (state.settings.awPerHour100 || 1200) / 100;
-    const rubPerAw = (state.settings.hourRateKop || 100000) / awPerHour;
+    const rubPerAw = (state.settings.hourRateKop || 0) / awPerHour;
     const reqAwPerShift = futureWorkDays > 0 && rubPerAw > 0
       ? ((remKop / rubPerAw) / futureWorkDays).toFixed(1)
       : '0';
@@ -964,11 +1041,12 @@
 
     // Stacked Responsive Telemetry Bar Chart (Mobile WebKit-safe)
     const chartDays = Object.keys(dayTotals).sort();
-    const dayBaseKop = workDaysInRange > 0 ? Math.round((state.settings.monthlySalaryKop || 0) / Math.max(1, workDaysInRange)) : 0;
-    const maxStack = Math.max(...chartDays.map(d => (dayTotals[d] || 0) + dayBaseKop), 500000);
+    const salaryByDay = Object.fromEntries(chartDays.map(d => [d, calcSalaryForRange(d, d)]));
+    const maxStack = Math.max(...chartDays.map(d => (dayTotals[d] || 0) + salaryByDay[d]), 500000);
     let barsHtml = '';
     if (chartDays.length) {
       barsHtml = chartDays.map((dt, idx) => {
+        const dayBaseKop = salaryByDay[dt];
         const pH = Math.max(dayTotals[dt] > 0 ? 4 : 0, Math.round(((dayTotals[dt] || 0) / maxStack) * 94));
         const sH = Math.max(dayBaseKop > 0 ? 3 : 0, Math.round((dayBaseKop / maxStack) * 94));
         const dly = Math.min(idx * 35, 320);
@@ -991,15 +1069,16 @@
 
           <section class="glass-card" style="border-color:rgba(16,185,129,0.28);">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-              <span style="font-size:12px;font-weight:800;color:var(--green);letter-spacing:0.06em;">ЦЕЛЬ МЕСЯЦА: ${fmtRub(goalKop)}</span>
+              <span style="font-size:12px;font-weight:800;color:var(--green);letter-spacing:0.06em;">Цель · ${fmtMonthTitle(monthStart.slice(0,7))} · ${fmtRub(goalKop)}</span>
               <button class="mini-btn" onclick="openGoalModal()">Изменить цель</button>
             </div>
             <div style="height:8px;border-radius:99px;background:rgba(255,255,255,0.08);overflow:hidden;margin-bottom:8px;">
-              <div style="height:100%;width:${Math.min(100, Math.round((totalKop/Math.max(1,goalKop))*100))}%;background:linear-gradient(90deg,var(--m-cyan),var(--green));border-radius:99px;"></div>
+              <div style="height:100%;width:${Math.min(100, Math.round((monthIncome/Math.max(1,goalKop))*100))}%;background:linear-gradient(90deg,var(--m-cyan),var(--green));border-radius:99px;"></div>
             </div>
             <div style="font-size:12px;color:var(--text-secondary);">
               ${remKop === 0
                 ? '<b style="color:var(--green);">Цель месяца достигнута!</b>'
+                : rubPerAw <= 0 ? 'Укажите ставку в настройках для расчёта темпа'
                 : futureWorkDays > 0
                   ? `До цели осталось <b>${fmtRub(remKop)}</b> · ${futureWorkDays} смен (нужно <b>${reqAwPerShift} AW/смену</b>)`
                   : `До цели осталось <b>${fmtRub(remKop)}</b> (отметьте рабочие смены в Графике для точного темпа)`
@@ -1196,6 +1275,7 @@
   async function renderSettings(container) {
     const s = state.settings;
     const stats = await window.MDB.getStorageStats();
+    if (currentTab !== 'settings') return;
     container.innerHTML = `
       <div class="bento-split">
         <div>
@@ -1393,7 +1473,7 @@
       row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-bottom:7px;';
       row.innerHTML = `
         <input type="text" class="input-field job-title-inp" placeholder="Работа..." value="${escapeHtml(j.title || '')}" style="flex:1;padding:9px 10px;">
-        <input type="number" step="0.1" class="input-field job-aw-inp num" placeholder="AW" value="${j.aw100 ? j.aw100 / 100 : ''}" style="width:74px;padding:9px 6px;text-align:center;">
+        <input type="number" step="0.01" class="input-field job-aw-inp num" placeholder="AW" value="${j.aw100 ? j.aw100 / 100 : ''}" style="width:74px;padding:9px 6px;text-align:center;">
         <button type="button" class="mini-btn danger del-job-btn">✕</button>
       `;
       row.querySelector('.del-job-btn').onclick = () => removeJobRowSmooth(row, list);
@@ -1419,7 +1499,7 @@
     row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-bottom:7px;';
     row.innerHTML = `
       <input type="text" class="input-field job-title-inp" placeholder="Работа..." value="${escapeHtml(title)}" style="flex:1;padding:9px 10px;">
-      <input type="number" step="0.1" class="input-field job-aw-inp num" placeholder="AW" value="${aw}" style="width:74px;padding:9px 6px;text-align:center;">
+      <input type="number" step="0.01" class="input-field job-aw-inp num" placeholder="AW" value="${aw}" style="width:74px;padding:9px 6px;text-align:center;">
       <button type="button" class="mini-btn danger del-job-btn">✕</button>
     `;
     row.querySelector('.del-job-btn').onclick = () => removeJobRowSmooth(row, list);
@@ -1507,12 +1587,17 @@
     const copy = JSON.parse(JSON.stringify(o));
     copy.id = uid();
     copy.photoId = null; // Не дублируем бинарное фото
+    copy.status = 'draft';
+    copy.number = '';
+    try { await window.MDB.saveOrder(copy); }
+    catch { toast('Не удалось сохранить копию'); return; }
     lastClonedId = copy.id;
     state.orders.unshift(copy);
-    await window.MDB.saveOrder(copy);
+    statusFilter = 'all';
+    searchQuery = '';
     window.MDB.syncLightweightMirror(state);
     refreshStorageBadge();
-    toast('Создана копия З/Н');
+    toast('Копия сохранена в черновиках');
     render();
   };
 
@@ -1576,6 +1661,12 @@
     e.preventDefault();
     haptic(16);
     const id = document.getElementById('fId').value || uid();
+    const form = e.currentTarget;
+    const submit = form.querySelector('[type=submit]');
+    if (submit.disabled) return;
+    const number = document.getElementById('fNumber').value.trim();
+    const duplicate = matchingOrder(number, id);
+    if (duplicate && !confirm(`Наряд № ${number} уже есть за ${fmtDateRu(duplicate.date)}. Сохранить ещё один?`)) return;
     const jobs = [];
     let baseAw100 = 0;
     document.querySelectorAll('#jobsList .job-item-row').forEach(row => {
@@ -1591,11 +1682,11 @@
     const mult = parseFloat(document.getElementById('fMultiplier').value) || 1;
     const m = calcOrderMetrics(baseAw100, mult);
     const photoId = activePhotoDataUrl ? 'ph-' + id : null;
-    if (photoId) await window.MDB.savePhoto(photoId, activePhotoDataUrl);
+
 
     const record = {
       id,
-      number: document.getElementById('fNumber').value.trim(),
+      number,
       brand: document.getElementById('fBrand').value.trim(),
       model: document.getElementById('fModel').value.trim(),
       plate: document.getElementById('fPlate').value.trim().toUpperCase(),
@@ -1610,6 +1701,15 @@
       photoId
     };
 
+    submit.disabled = true;
+    try {
+      await window.MDB.saveOrderWithPhoto(record, activePhotoDataUrl);
+    } catch {
+      toast('Не удалось сохранить наряд. Проверьте свободное место и повторите.');
+      return;
+    } finally {
+      submit.disabled = false;
+    }
     const idx = state.orders.findIndex(x => x.id === id);
     if (idx >= 0) state.orders[idx] = record;
     else state.orders.unshift(record);
@@ -1619,11 +1719,13 @@
       selectedCalDay = record.date;
     }
 
-    await window.MDB.saveOrder(record);
+
     window.MDB.syncLightweightMirror(state);
     refreshStorageBadge();
     sheet.classList.remove('open');
-    toast('Заказ-наряд сохранён');
+    if (statusFilter === 'draft' && record.status !== 'draft') statusFilter = 'all';
+    if (statusFilter === 'confirmed' && record.status === 'draft') statusFilter = 'all';
+    toast(record.status === 'draft' ? 'Черновик сохранён' : 'Заказ-наряд сохранён');
     render();
     triggerMSaveCelebration();
   };
@@ -2198,13 +2300,13 @@
     setTimeout(() => {
       el.classList.add('gone');
       el.classList.remove('closing', 'igniting');
-    }, 560);
+    }, 340);
   };
 
   window.playBmwIgnition = (force = false) => {
     const el = document.getElementById('bmwSplash');
     if (!el) return;
-    if (!force && state.settings.splashEnabled === false) {
+    if (reduced.matches || (!force && state.settings.splashEnabled === false)) {
       el.classList.add('gone');
       return;
     }
@@ -2228,7 +2330,7 @@
       }
     }, 1050);
 
-    splashTimer = setTimeout(() => window.closeBmwSplash(), force ? 2550 : 2300);
+    splashTimer = setTimeout(() => window.closeBmwSplash(), force ? 2550 : 1250);
   };
 
   // Fallback safeguard: always close startup splash within 2.6s even if IndexedDB is slow
@@ -2280,27 +2382,6 @@
     }
   };
 
-  function spawnMSparks() {
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const colors = ['#00A0E3', '#1D4ED8', '#E22718', '#F8FAFC', '#10B981'];
-    const cx = window.innerWidth / 2;
-    const cy = Math.min(220, window.innerHeight * 0.28);
-    for (let i = 0; i < 16; i++) {
-      const sp = document.createElement('span');
-      sp.className = 'm-spark';
-      const angle = (Math.PI * 2 * i) / 16 + (Math.random() - 0.5) * 0.35;
-      const dist = 55 + Math.random() * 85;
-      sp.style.left = cx + 'px';
-      sp.style.top = cy + 'px';
-      sp.style.background = colors[i % colors.length];
-      sp.style.boxShadow = `0 0 8px ${colors[i % colors.length]}`;
-      sp.style.setProperty('--dx', Math.round(Math.cos(angle) * dist) + 'px');
-      sp.style.setProperty('--dy', Math.round(Math.sin(angle) * dist) + 'px');
-      document.body.appendChild(sp);
-      setTimeout(() => sp.remove(), 760);
-    }
-  }
-
   function triggerMSaveCelebration() {
     const bar = document.getElementById('mSaveFlash');
     if (bar) {
@@ -2315,43 +2396,45 @@
       void hero.offsetWidth;
       hero.classList.add('hero-pulse-ok');
     }
-    spawnMSparks();
+
   }
 
-  function animateTelemetryNumbers(targetKop, targetAw, targetHours) {
-    const key = `${periodMode}|${anchorDate}|${targetKop}|${targetAw}`;
-    if (key === lastTelemetryKey) return;
-    lastTelemetryKey = key;
-
-    const moneyEl = document.getElementById('heroTotalMoney');
-    const awEl = document.getElementById('heroTotalAw');
-    const hoursEl = document.getElementById('heroTotalHours');
-    if (!moneyEl || !awEl || !hoursEl) return;
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-
+  // Keep the last painted frame as the starting point, even when taps interrupt a tween.
+  function animateTelemetryNumbers() {
     cancelAnimationFrame(telemetryRaf);
-    const startTs = performance.now();
-    const dur = 420;
-    const step = (now) => {
-      const p = Math.min(1, (now - startTs) / dur);
-      const ease = 1 - Math.pow(1 - p, 3);
-      moneyEl.textContent = fmtRub(Math.round(targetKop * ease));
-      awEl.textContent = Math.round(targetAw * ease).toString();
-      hoursEl.textContent = (targetHours * ease).toFixed(1).replace('.', ',');
-      if (p < 1) telemetryRaf = requestAnimationFrame(step);
-      else {
-        moneyEl.textContent = fmtRub(targetKop);
-        awEl.textContent = targetAw.toFixed(0);
-        hoursEl.textContent = targetHours.toFixed(1).replace('.', ',');
-      }
-    };
-    telemetryRaf = requestAnimationFrame(step);
+    const card = document.getElementById('ordersHeroCard');
+    const target = card.dataset.metrics.split(',').map(Number);
+    const from = displayedMetrics || target;
+    displayedMetrics = target;
+    if (reduced.matches || from.every((v,i) => v === target[i])) return;
+    const money = card.querySelector('#heroTotalMoney');
+    const aw = card.querySelector('#heroTotalAw');
+    const hours = card.querySelector('#heroTotalHours');
+    const arc = card.querySelector('#heroGoalArc');
+    const percent = card.querySelector('.ring-val');
+    const leds = card.querySelectorAll('.shift-led');
+    const start = performance.now();
+    function paint(now) {
+      if (!card.isConnected) return;
+      const t = reduced.matches ? 1 : Math.max(0, Math.min(1, (now - start) / 460));
+      const values = t === 1 ? target : target.map((v,i) => v + (from[i]-v) * (1-t)**3);
+      displayedMetrics = values;
+      const [kop, units, h, goal, load] = values;
+      money.textContent = fmtRub(Math.round(kop));
+      aw.textContent = units.toFixed(0);
+      hours.textContent = h.toFixed(1).replace('.', ',');
+      percent.textContent = Math.round(goal) + '%';
+      arc.setAttribute('stroke-dashoffset', (194.8 * (1-goal/100)).toFixed(2));
+      leds.forEach((led,i) => led.classList.toggle('lit', i < Math.round(load)));
+      if (t < 1) telemetryRaf = requestAnimationFrame(paint);
+    }
+    paint(start);
   }
 
   // Global Tactile Touch Ripple (CTA buttons only so scrolling cards never flash)
   document.addEventListener('pointerdown', (e) => {
     const host = e.target.closest('.btn-primary-cta, .btn-primary-full');
-    if (!host) return;
+    if (!host || reduced.matches) return;
     const rect = host.getBoundingClientRect();
     const size = Math.max(rect.width, rect.height) * 0.45;
     const r = document.createElement('span');
@@ -2375,16 +2458,22 @@
     updateDockPill();
     const main = document.getElementById('mainView');
     const isTabChange = prevRenderedTab && prevRenderedTab !== currentTab;
+    const direction = Math.sign(TAB_ORDER.indexOf(currentTab) - TAB_ORDER.indexOf(prevRenderedTab));
     prevRenderedTab = currentTab;
+    if (currentTab !== 'orders') displayedMetrics = null;
     if (currentTab === 'orders') renderOrders(main);
     else if (currentTab === 'schedule') renderSchedule(main);
     else if (currentTab === 'stats') renderStats(main);
     else if (currentTab === 'history') renderHistory(main);
     else if (currentTab === 'settings') renderSettings(main);
     if (isTabChange) {
-      main.classList.remove('view-enter');
-      void main.offsetWidth;
-      main.classList.add('view-enter');
+      move(main, [
+        {opacity: .3, transform: 'translate3d(' + (direction * 20) + 'px, 5px, 0)'},
+        {opacity: 1, transform: 'none'}
+      ], 300);
+      move(document.getElementById('pageHeaderTitle'), [
+        {opacity: 0, transform: 'translateY(7px)'}, {opacity: 1, transform: 'none'}
+      ], 230);
     }
     navSlideDir = 0;
   }

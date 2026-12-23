@@ -1,5 +1,5 @@
 // sw.js - Service Worker для автономной работы M-Telemetry Pro 2.0
-const CACHE_NAME = 'm-telemetry-offline-v12';
+const CACHE_NAME = 'm-telemetry-offline-v13';
 const APP_SHELL = [
   './',
   './index.html',
@@ -13,9 +13,7 @@ const APP_SHELL = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(APP_SHELL).catch((err) => {
-        console.warn('[Service Worker] Pre-cache warning:', err);
-      });
+      return cache.addAll(APP_SHELL);
     }).then(() => self.skipWaiting())
   );
 });
@@ -25,7 +23,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keyList) => {
       return Promise.all(
         keyList.map((key) => {
-          if (key !== CACHE_NAME) return caches.delete(key);
+          if (key.startsWith('m-telemetry-offline-') && key !== CACHE_NAME) return caches.delete(key);
         })
       );
     }).then(() => self.clients.claim())

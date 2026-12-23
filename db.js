@@ -86,6 +86,25 @@
       });
     },
 
+    // Commit the form and its image together, or leave both previous records intact.
+    saveOrderWithPhoto: async function (order, dataUrl) {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(['orders', 'photos'], 'readwrite');
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        try {
+          transaction.objectStore('orders').put(order);
+          if (order.photoId && dataUrl) {
+            transaction.objectStore('photos').put({id: order.photoId, data: dataUrl, updatedAt: Date.now()});
+          }
+        } catch (error) {
+          transaction.abort();
+          reject(error);
+        }
+      });
+    },
+
     saveAllOrders: async function (orders) {
       return tx('orders', 'readwrite', (store) => {
         store.clear();

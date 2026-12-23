@@ -1377,21 +1377,12 @@ html, body {
   top: 0; bottom: 0; width: 45%;
   background: linear-gradient(105deg, transparent, rgba(255,255,255,0.28), transparent);
   transform: translateX(-240%);
-  animation: ctaSheen 5.5s ease-in-out infinite;
+  animation: ctaSheen 4s ease-out;
   pointer-events: none;
 }
 @keyframes ctaSheen {
   0%, 72% { transform: translateX(-240%); }
   100% { transform: translateX(340%); }
-}
-
-/* Tab Cross-Fade + Clean Spring Lift (uses backwards+none so backdrop-filter stays crisp on iOS) */
-.view-enter {
-  animation: viewLiftIn 0.24s var(--ease-spring) backwards;
-}
-@keyframes viewLiftIn {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
 }
 
 /* Directional Period & Date Slide */
@@ -1415,7 +1406,7 @@ html, body {
   to { opacity: 1; transform: none; }
 }
 
-/* M-Power Save Tricolor Flash Ribbon + Sparks + Hero Pulse */
+/* M-Power Save Tricolor Flash Ribbon + Hero Pulse */
 .m-save-flash {
   position: fixed;
   top: 0; left: 0; right: 0; height: 4px;
@@ -1443,19 +1434,6 @@ html, body {
   0% { box-shadow: var(--shadow-card); }
   38% { box-shadow: 0 0 0 1.5px rgba(16, 185, 129, 0.8), 0 0 38px rgba(16, 185, 129, 0.42); }
   100% { box-shadow: var(--shadow-card); }
-}
-
-.m-spark {
-  position: fixed;
-  width: 6px; height: 6px;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 260;
-  animation: sparkFly 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-@keyframes sparkFly {
-  0% { opacity: 1; transform: translate(0, 0) scale(1.15); }
-  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.1); }
 }
 
 /* M-Drive Mode Cockpit HUD Banner */
@@ -1608,18 +1586,114 @@ html, body {
   from { transform: scaleY(0); opacity: 0.35; }
   to { transform: scaleY(1); opacity: 1; }
 }
-.shift-led.lit {
-  animation: ledPop 0.32s var(--ease-spring) backwards;
+/* Instrument panel */
+.hero-cockpit {
+  background: radial-gradient(ellipse at 93% 42%, color-mix(in srgb,var(--accent) 15%,transparent), transparent 58%), var(--surface-solid);
+  box-shadow: var(--shadow-card);
+  container-type: inline-size;
 }
-@keyframes ledPop {
-  0% { opacity: 0.2; transform: scaleY(0.4); }
-  60% { opacity: 1; transform: scaleY(1.22); }
-  100% { opacity: 1; transform: scaleY(1); }
+.hero-main-flex { margin: 18px 0 20px; }
+.hero-eyebrow { letter-spacing: .13em; }
+.hero-money { font-size: clamp(26px,10cqi,43px); margin: 6px 0; overflow-wrap: anywhere; }
+.hero-formula { line-height: 1.55; }
+.ring-gauge {
+  appearance: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  width: clamp(76px,28cqi,106px);
+  height: auto;
+  aspect-ratio: 1;
+  transition: transform .32s var(--ease-spring);
+}
+.ring-gauge:active { transform: scale(.93); }
+.ring-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.ring-fg { transition: none; stroke-width: 4; }
+.ring-bg { stroke-width: 4; }
+.dial-ticks { fill: none; stroke: var(--text-secondary); stroke-width: 2; opacity: .7; }
+.ring-val { font-size: clamp(15px,5cqi,20px); }
+.shift-leds { transform: skewX(-16deg); margin: 0 2px; }
+.shift-led { border-radius: 2px; transition: background-color .13s, box-shadow .2s; }
+.sub-tile { padding: 12px 8px; }
+.sub-tile-v { font-size: clamp(14px,5cqi,19px); margin-top: 5px; }
+@container (max-width: 295px) {
+  .sub-tile { padding: 10px 4px; }
+  .sub-tile-k { letter-spacing: 0; font-size: 8px; }
+  .tiles-3 { gap: 4px; }
+  .hero-formula { font-size: 11px; }
+}
+@media (max-width: 359px) {
+  .action-strip { grid-template-columns: minmax(0,1fr) repeat(4,40px); gap: 4px; }
+  .btn-primary-cta { padding: 0 3px; font-size: 12px; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .bmw-splash, .m-stripe::after, .btn-primary-cta::after, .ambient-orb, .anim-card, .view-enter, .cal-cell-wave, .chart-seg, .shift-led.lit {
-    animation: none !important;
-    transition: none !important;
-  }
+/* Move only the selected surface so all four labels stay readable. */
+.period-tabs .seg-btn { position: relative; isolation: isolate; padding-block: 10px; }
+.period-tabs .seg-btn.active { background: transparent; box-shadow: none; overflow: visible; }
+.period-tabs .active::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  border-radius: inherit; background: var(--surface-elevated);
+  box-shadow: 0 3px 8px #0002, inset 0 0 0 1px var(--border-strong);
 }
+[data-theme="light"] .period-tabs .active::before { background: white; }
+.period-tabs .active.sliding::before { animation: periodGlide .32s var(--ease-spring); }
+@keyframes periodGlide { from { transform: translateX(var(--travel)); } }
+.sheet-panel { transition: transform .21s cubic-bezier(.45,0,.8,.5); overscroll-behavior: contain; }
+.sheet-backdrop.open .sheet-panel { transition: transform .4s cubic-bezier(.16,1,.3,1); }
+@media screen and (min-width:720px) {
+  .sheet-backdrop:not(.open) .sheet-panel { transform: translateY(18px) scale(.965); }
+}
+.bmw-splash { transition: opacity .32s ease, transform .32s var(--ease-spring); }
+.bmw-splash.closing { filter: none; transform: scale(1.035); }
+.bmw-splash.igniting .splash-title { animation-delay: .46s; }
+.bmw-splash.igniting .splash-sub { animation-delay: .6s; }
+.bmw-splash.igniting .splash-rpm-fill { animation-delay: .52s; animation-duration: .85s; }
+.ambient-orb, .m-stripe::after { animation: none; will-change: auto; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  .bmw-splash { display: none !important; }
+}
+
+.quick-calc, .draft-total {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  font-size: 13px;
+}
+.quick-calc summary, .draft-total {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-height:44px;
+  cursor:pointer;
+  font-weight:700;
+  padding-top:10px;
+}
+.quick-calc summary::-webkit-details-marker { display:none; }
+.quick-calc summary span { margin-left:auto; font-size:11px; color:var(--text-secondary); }
+.quick-calc summary::after {
+  content:""; width:7px; height:7px; border:solid var(--accent);
+  border-width:0 2px 2px 0; transform:rotate(45deg); margin:0 4px 3px 0;
+  transition:transform .28s var(--ease-spring);
+}
+.quick-calc[open] summary::after { transform:rotate(225deg); }
+.calc-body { display:grid; gap:12px; padding-top:10px; animation:cardGlideIn .26s var(--ease-spring); }
+.calc-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.calc-row .input-field { min-width:0; font-size:16px; padding:9px 7px; }
+.calc-body output { color:var(--accent); font-weight:700; line-height:1.55; }
+.calc-body button { justify-content:center; min-height:42px; }
+.calc-body button:disabled, #orderForm button:disabled { opacity:.5; cursor:default; }
+.draft-total {
+  width:100%; text-align:left; justify-content:space-between;
+  background:none; border-width:1px 0 0; color:var(--text); font-family:inherit;
+}
+.draft-total strong { color:var(--gold); }
+.draft-total small { display:block; font-size:11px; color:var(--text-secondary); margin-top:3px; }
